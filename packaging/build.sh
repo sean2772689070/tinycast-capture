@@ -6,7 +6,11 @@ export MACOSX_DEPLOYMENT_TARGET=26.0
 cargo build --release --locked
 
 app="dist/TinyCast Capture.app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+icon_stage="$(mktemp -d "$PWD/dist/.icon.XXXXXX")"
+trap 'rm -rf -- "$icon_stage"' EXIT
+xcrun swift packaging/AppIcon.swift "$icon_stage/Capture.iconset" "dist/CaptureIcon.png"
+/usr/bin/iconutil -c icns "$icon_stage/Capture.iconset" -o "$app/Contents/Resources/Capture.icns"
 cp packaging/Info.plist "$app/Contents/Info.plist"
 xcrun swiftc -parse-as-library -O -whole-module-optimization -target "$(uname -m)-apple-macosx26.0" \
     -import-objc-header native/CaptureCore.h native/*.swift \
