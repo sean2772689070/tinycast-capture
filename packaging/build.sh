@@ -12,6 +12,7 @@ trap 'rm -rf -- "$icon_stage"' EXIT
 xcrun swift packaging/AppIcon.swift "$icon_stage/Capture.iconset" "dist/CaptureIcon.png"
 /usr/bin/iconutil -c icns "$icon_stage/Capture.iconset" -o "$app/Contents/Resources/Capture.icns"
 cp packaging/Info.plist "$app/Contents/Info.plist"
+cp ocr/worker.py "$app/Contents/Resources/worker.py"
 xcrun swiftc -parse-as-library -O -whole-module-optimization -target "$(uname -m)-apple-macosx26.0" \
     -import-objc-header native/CaptureCore.h native/*.swift \
     -L target/release -ltinycast_capture -o "$app/Contents/MacOS/TinyCastCapture"

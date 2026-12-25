@@ -19,6 +19,7 @@ final class EditorView: NSView {
     private var ink: UInt32 = 0xef4444ff
     private var weight = 3.0
     private var lastPaletteWidth = 0.0
+    private let recognitionStatus = NSTextField(labelWithString: "")
 
     enum Action {
         case copy, save, pin, share, text, translate, redact, scroll, close, nextDisplay
@@ -32,6 +33,24 @@ final class EditorView: NSView {
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.activeAlways, .mouseMoved,
             .mouseEnteredAndExited, .inVisibleRect], owner: self))
         makeToolbar()
+        recognitionStatus.font = .systemFont(ofSize: 13, weight: .semibold)
+        recognitionStatus.alignment = .center
+        recognitionStatus.textColor = .white
+        recognitionStatus.backgroundColor = NSColor(cgColor: rgba(0x182431f0)) ?? .black
+        recognitionStatus.drawsBackground = true
+        recognitionStatus.wantsLayer = true
+        recognitionStatus.layer?.cornerRadius = 7
+        recognitionStatus.layer?.masksToBounds = true
+        recognitionStatus.isHidden = true
+        addSubview(recognitionStatus)
+    }
+
+    func setRecognitionStatus(_ label: String?) {
+        let width = min(285, bounds.width - 20)
+        recognitionStatus.frame = CGRect(x: bounds.midX - width / 2,
+                                         y: 16, width: width, height: 24)
+        recognitionStatus.stringValue = label ?? ""
+        recognitionStatus.isHidden = label == nil
     }
 
     required init?(coder: NSCoder) { nil }

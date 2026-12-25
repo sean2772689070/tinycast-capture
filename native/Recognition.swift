@@ -13,37 +13,33 @@ struct ReadLine: Sendable {
         self.kind = kind
     }
 
-    static func recognize(_ image: CGImage, in region: CGRect, forRedaction: Bool = false) async throws -> [Self] {
-        try await Task.detached(priority: .userInitiated) {
-            let request = VNRecognizeTextRequest()
-            request.recognitionLevel = .accurate
-            request.automaticallyDetectsLanguage = true
-            request.recognitionLanguages = ["zh-Hans", "en-US", "zh-Hant"]
-            let handler = VNImageRequestHandler(cgImage: image)
-            try handler.perform([request])
+    static func recognize(_ image: CGImage, in region: CGRect, forRedaction: Bool = false) async throws -> OCRResult {
+        let result = try await BaiduOCR.recognize(image, in: region)
+        guard forRedaction else {
+            if result.lines.isEmpty { throw ScreenshotError.noText }
+            return result
+        }
+
+        try Task.checkCancellation()
+        // Vision only detects visual regions here. All text comes from Unlimited-OCR.
+        let hints = try await Task.detached(priority: .userInitiated) {
             func mapped(_ box: CGRect) -> CGRect {
                 CGRect(x: region.minX + box.minX * region.width,
                        y: region.minY + (1 - box.maxY) * region.height,
                        width: box.width * region.width, height: box.height * region.height)
             }
-            var result = (request.results ?? []).compactMap { observation -> Self? in
-                guard let top = observation.topCandidates(1).first else { return nil }
-                return Self(text: top.string, rect: mapped(observation.boundingBox))
-            }
-            if forRedaction {
-                let faces = VNDetectFaceRectanglesRequest()
-                let tiles = VNDetectRectanglesRequest()
-                tiles.minimumAspectRatio = 0.78
-                tiles.minimumSize = Float(18 / max(18, min(region.width, region.height)))
-                tiles.minimumConfidence = 0.45
-                tiles.maximumObservations = 96
-                try handler.perform([faces, tiles])
-                result += (faces.results ?? []).map { Self(text: "", rect: mapped($0.boundingBox), kind: 1) }
-                result += (tiles.results ?? []).map { Self(text: "", rect: mapped($0.boundingBox), kind: 2) }
-            }
-            guard forRedaction || !result.isEmpty else { throw ScreenshotError.noText }
-            return result
+            let faces = VNDetectFaceRectanglesRequest()
+            let tiles = VNDetectRectanglesRequest()
+            tiles.minimumAspectRatio = 0.78
+            tiles.minimumSize = Float(18 / max(18, min(region.width, region.height)))
+            tiles.minimumConfidence = 0.45
+            tiles.maximumObservations = 96
+            try VNImageRequestHandler(cgImage: image).perform([faces, tiles])
+            let faceHints = (faces.results ?? []).map { Self(text: "", rect: mapped($0.boundingBox), kind: 1) }
+            let tileHints = (tiles.results ?? []).map { Self(text: "", rect: mapped($0.boundingBox), kind: 2) }
+            return faceHints + tileHints
         }.value
+        return OCRResult(lines: result.lines + hints, truncated: result.truncated)
     }
 }
 

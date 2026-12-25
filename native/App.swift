@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import UniformTypeIdentifiers
 
 @MainActor
@@ -14,6 +15,7 @@ final class CaptureApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var display: Display?
     private var running = false
     private var busy = false
+    private var recognitionTask: Task<Void, Never>?
     private var pins: [NSWindow] = []
     private var auxiliary: NSWindow?
     private var scrollPanel: ScrollPanel?
@@ -33,6 +35,8 @@ final class CaptureApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         fixture = args.contains("--fixture") || args.contains("--self-test")
         if args.contains("--self-test") {
             selfTest()
+        } else if let index = args.firstIndex(of: "--ocr-self-test"), args.indices.contains(index + 1) {
+            testOCR(path: args[index + 1])
         } else if args.contains("--translation-self-test") {
             let line = ReadLine(text: "Hello", rect: CGRect(x: 0, y: 0, width: 60, height: 14))
             guard TranslationViewFactory.view(lines: [line], source: "en", target: "zh-Hans", done: { _ in }) != nil
@@ -135,34 +139,50 @@ final class CaptureApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func recognize(_ action: EditorView.Action, editor: EditorView, image: CGImage) {
         let region = editor.selection
         busy = true
-        Task { [weak self, weak editor] in
+        editor.setRecognitionStatus("百度 OCR 正在读取…  Esc 取消")
+        recognitionTask = Task { [weak self, weak editor] in
             do {
-                let lines = try await ReadLine.recognize(image, in: region, forRedaction: action == .redact)
+                let result = try await ReadLine.recognize(image, in: region, forRedaction: action == .redact)
+                try Task.checkCancellation()
                 guard let self, let editor, self.view === editor else { return }
+                recognitionTask = nil
+                editor.setRecognitionStatus(nil)
                 guard editor.selection == region else { busy = false; return }
                 switch action {
-                case .text: showText(lines)
+                case .text: showText(result.lines, truncated: result.truncated)
                 case .redact:
-                    let count = applyOCR(8, to: editor, lines: lines)
-                    if count == 0 { alert("未检测到可自动遮盖的个人信息", detail: "仍可使用马赛克工具手动遮盖。") }
+                    let count = applyOCR(8, to: editor, lines: result.lines)
+                    if count == 0 {
+                        alert("未检测到可自动遮盖的个人信息", detail: "仍可使用马赛克工具手动遮盖。")
+                    } else if result.truncated || result.lines.contains(where: { $0.kind == 0 && !$0.rect.selected }) {
+                        alert("打码结果需要复核", detail: "部分文字没有返回位置或超出了单次识别上限，请检查后再共享。")
+                    }
                 case .translate:
-                    startTranslation(lines, in: editor)
-                    return
+                    let positioned = result.lines.filter { $0.rect.selected }
+                    if positioned.isEmpty {
+                        alert("无法定位译文", detail: "百度 OCR 返回了文字，但没有返回可用于原位翻译的位置。")
+                    } else {
+                        startTranslation(positioned, in: editor)
+                        return
+                    }
                 default: break
                 }
                 busy = false
             } catch {
                 guard let self, let editor, self.view === editor else { return }
+                recognitionTask = nil
+                editor.setRecognitionStatus(nil)
                 busy = false
-                report(error)
+                if !(error is CancellationError) { report(error) }
             }
         }
     }
 
-    private func showText(_ lines: [ReadLine]) {
+    private func showText(_ lines: [ReadLine], truncated: Bool) {
         let text = lines.map(\.text).joined(separator: "\n")
         let alert = NSAlert()
         alert.messageText = "提取的文字"
+        if truncated { alert.informativeText = "已达到单次识别长度上限。可以缩小选区再识别剩余内容。" }
         alert.addButton(withTitle: "复制文字")
         alert.addButton(withTitle: "返回截图")
         let scroll = NSScrollView(frame: CGRect(x: 0, y: 0, width: 380, height: 225))
@@ -416,6 +436,8 @@ final class CaptureApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func settle() {
+        recognitionTask?.cancel()
+        recognitionTask = nil
         closeScroll()
         clearOverlay()
         let panel = auxiliary
@@ -464,6 +486,22 @@ final class CaptureApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             context.fill(CGRect(x: x, y: y, width: (width - 220) / 3, height: (height - 260) / 3))
         }
         return context.makeImage()!
+    }
+
+    private func testOCR(path: String) {
+        guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { exit(6) }
+        Task {
+            do {
+                let result = try await ReadLine.recognize(image,
+                    in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+                for line in result.lines { print("\(line.rect) \(line.text)") }
+                exit(0)
+            } catch {
+                FileHandle.standardError.write(Data(error.localizedDescription.utf8))
+                exit(7)
+            }
+        }
     }
 
     private func selfTest() {
