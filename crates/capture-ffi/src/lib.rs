@@ -1,14 +1,9 @@
-mod editor;
-mod geometry;
-mod redact;
-mod stitch;
-
 use std::{ffi::c_void, slice, str};
 
-use editor::{Editor, Mark, Tool};
-use geometry::{Point, Rect};
-use redact::Observation;
-use stitch::Stitch;
+use capture_core::editor::{Editor, Mark, Tool};
+use capture_core::geometry::{Point, Rect};
+use capture_core::redact::{self, Observation};
+use capture_core::stitch::Stitch;
 
 type MarkSink =
     extern "C" fn(*mut c_void, u32, u32, f64, Rect, *const Point, usize, *const u8, usize);
@@ -196,10 +191,15 @@ pub unsafe extern "C" fn tc_stitch_push(
     stitch: &mut Stitch,
     data: *const u8,
     len: usize,
+    row_bytes: usize,
     direction: i32,
 ) -> i32 {
     // The bridge owns this immutable frame for the duration of the call.
-    stitch.push(unsafe { slice::from_raw_parts(data, len) }, direction)
+    stitch.push(
+        unsafe { slice::from_raw_parts(data, len) },
+        row_bytes,
+        direction,
+    )
 }
 
 #[unsafe(no_mangle)]

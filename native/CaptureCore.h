@@ -27,7 +27,7 @@ size_t tc_editor_ocr(TCEditor *, uint32_t action, const TCOcrLine *, size_t);
 void tc_editor_render(const TCEditor *, void *, TCMarkSink, bool preview);
 
 TCStitch *tc_stitch_new(size_t width, size_t height);
-int32_t tc_stitch_push(TCStitch *, const uint8_t *, size_t, int32_t direction);
+int32_t tc_stitch_push(TCStitch *, const uint8_t *, size_t, size_t row_bytes, int32_t direction);
 void tc_stitch_preview(const TCStitch *, void *, TCPreviewSink);
 uint8_t *tc_stitch_finish(TCStitch *, size_t *length, size_t *capacity);
 void tc_stitch_free(TCStitch *);

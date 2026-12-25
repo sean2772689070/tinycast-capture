@@ -1,0 +1,14 @@
+[package]
+name = "capture-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "tinycast_capture"
+crate-type = ["staticlib"]
+
+[dependencies]
+capture-core = { path = "../capture-core" }

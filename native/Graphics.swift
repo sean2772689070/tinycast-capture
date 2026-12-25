@@ -1,6 +1,4 @@
 import AppKit
-import ImageIO
-import UniformTypeIdentifiers
 
 extension CGRect {
     init(_ rect: TCRect) { self.init(x: rect.x, y: rect.y, width: rect.w, height: rect.h) }
@@ -136,12 +134,4 @@ func renderMarks(_ editor: OpaquePointer, source: CGImage, canvas: CGSize, conte
         pass.mark(tool, color: rgba(color), width: width, rect: CGRect(rect),
                   points: UnsafeBufferPointer(start: points, count: count), text: text)
     }, preview)
-}
-
-func png(_ image: CGImage) -> Data? {
-    let data = NSMutableData()
-    guard let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil)
-    else { return nil }
-    CGImageDestinationAddImage(destination, image, nil)
-    return CGImageDestinationFinalize(destination) ? data as Data : nil
 }

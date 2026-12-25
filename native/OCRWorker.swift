@@ -107,7 +107,7 @@ enum BaiduOCR {
         let worker = OCRProcess()
         return try await withTaskCancellationHandler {
             try await Task.detached(priority: .userInitiated) {
-                guard let payload = png(image) else { throw ScreenshotError.exportFailed }
+                let payload = try ImageOutput.png(image)
                 let result = try worker.read(payload)
                 let lines = (result.blocks ?? []).compactMap { block -> ReadLine? in
                     guard !block.text.isEmpty else { return nil }

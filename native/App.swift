@@ -16,21 +16,19 @@ final class CaptureApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var running = false
     private var busy = false
     private var recognitionTask: Task<Void, Never>?
+    private var exportTask: Task<Void, Never>?
     private var pins: [NSWindow] = []
     private var auxiliary: NSWindow?
-    private var scrollPanel: ScrollPanel?
-    private var scrollSource: ScreenSource?
-    private var worker: ScrollWorker?
-    private var scrollEvents: Any?
-    private var scrollTimer: Timer?
-    private var pendingScroll: Int32 = 0
-    private var captureInFlight = false
+    private var scrollSession: ScrollSession?
     private var fixture = false
+    private var launchFallback: Task<Void, Never>?
+    private var queuedLink: CaptureLink?
+    private var settingsWindow: CaptureSettingsWindow?
+    private var initialized = false
+    private var request = CaptureRequest()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSAppleEventManager.shared().setEventHandler(self,
-            andSelector: #selector(captureURL(_:reply:)), forEventClass: AEEventClass(kInternetEventClass),
-            andEventID: AEEventID(kAEGetURL))
+        initialized = true
         let args = CommandLine.arguments
         fixture = args.contains("--fixture") || args.contains("--self-test")
         if args.contains("--self-test") {
@@ -43,15 +41,40 @@ final class CaptureApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             else { exit(5) }
             print("On-demand translation component loaded")
             exit(0)
+        } else if let queuedLink {
+            self.queuedLink = nil
+            open(queuedLink)
         } else {
-            begin()
+            launchFallback = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(65))
+                guard !Task.isCancelled else { return }
+                self?.begin()
+            }
         }
     }
 
-    @objc private func captureURL(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
-        guard let url = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue,
-              URL(string: url)?.host == "capture" else { return }
-        begin()
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let link = urls.lazy.compactMap(CaptureLink.init(url:)).first else { return }
+        launchFallback?.cancel()
+        launchFallback = nil
+        if initialized { open(link) }
+        else { queuedLink = link }
+    }
+
+    private func open(_ link: CaptureLink) {
+        switch link {
+        case .capture(let fullDisplay):
+            var request = CaptureRequest.load()
+            request.selectDisplay = fullDisplay
+            begin(request: request)
+        case .settings:
+            guard !running else { return }
+            let window = settingsWindow ?? CaptureSettingsWindow(settings: .load())
+            settingsWindow = window
+            window.delegate = self
+            NSApp.activate()
+            window.makeKeyAndOrderFront(nil)
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -59,17 +82,19 @@ final class CaptureApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return true
     }
 
-    func begin(on chosen: Display? = nil) {
+    func begin(request: CaptureRequest = .load(), on chosen: Display? = nil) {
         guard !running else { return }
         running = true
+        self.request = request
         guard fixture || CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
             alert("需要屏幕录制权限", detail: "请在「系统设置 → 隐私与安全性 → 屏幕与系统音频录制」中允许 TinyCast Capture，随后重新启动截图。")
             settle()
             return
         }
         let mouse = NSEvent.mouseLocation
-        guard let current = chosen ?? (NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main)
-            .flatMap(Display.init) else {
+        let targetScreen = request.destination == .primary ? NSScreen.screens.first :
+            NSScreen.screens.first { $0.frame.contains(mouse) }
+        guard let current = chosen ?? (targetScreen ?? NSScreen.main).flatMap(Display.init) else {
             report(ScreenshotError.noDisplay)
             settle()
             return
@@ -82,8 +107,7 @@ final class CaptureApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 if fixture {
                     image = makeFixture(current)
                 } else {
-                    let source = try await ScreenSource(display: current, excludingApp: false)
-                    image = try await source.frame()
+                    image = try await ScreenSource.snapshot(display: current)
                 }
                 showEditor(current, image: image, candidates: candidates)
             } catch {
@@ -103,7 +127,7 @@ final class CaptureApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.acceptsMouseMovedEvents = true
         window.hasShadow = false
         let editor = EditorView(frame: CGRect(origin: .zero, size: current.frame.size),
-                                screenshot: image, windowRects: candidates)
+                                screenshot: image, windowRects: candidates, request: request)
         editor.action = { [weak self] action in self?.handle(action) }
         window.contentView = editor
         overlay = window
@@ -124,7 +148,7 @@ final class CaptureApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             else { return }
             clearOverlay()
             running = false
-            begin(on: screens[(index + 1) % screens.count])
+            begin(request: request, on: screens[(index + 1) % screens.count])
         case .scroll: startScroll()
         case .copy, .save, .pin, .share:
             guard let image = view.export() else { return }
@@ -151,7 +175,7 @@ final class CaptureApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 switch action {
                 case .text: showText(result.lines, truncated: result.truncated)
                 case .redact:
-                    let count = applyOCR(8, to: editor, lines: result.lines)
+                    let count = editor.apply(.redact, lines: result.lines)
                     if count == 0 {
                         alert("未检测到可自动遮盖的个人信息", detail: "仍可使用马赛克工具手动遮盖。")
                     } else if result.truncated || result.lines.contains(where: { $0.kind == 0 && !$0.rect.selected }) {
@@ -220,7 +244,7 @@ final class CaptureApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             overlay?.makeKeyAndOrderFront(nil)
             switch result {
             case let .success(translated):
-                _ = applyOCR(9, to: editor, lines: translated)
+                _ = editor.apply(.translation, lines: translated)
             case let .failure(error): report(error)
             }
         }) else {
@@ -238,146 +262,67 @@ final class CaptureApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func startScroll() {
         guard let display, let editor = view, editor.selection.selected else { return }
-        let region = editor.selection
-        let panel = ScrollPanel(region: region, display: display)
-        panel.receive = { [weak self] action in self?.finishScroll(action) }
-        scrollPanel = panel
         overlay?.orderOut(nil)
-        panel.orderFrontRegardless()
-        let worker = ScrollWorker()
-        self.worker = worker
-        Task { [self] in
-            do {
-                let source = try await ScreenSource(display: display, excludingApp: true)
-                guard self.worker === worker else { return }
-                scrollSource = source
-                captureInFlight = true
-                let first = try await source.frame(in: region)
-                let update = await worker.add(first, direction: 0)
-                guard self.worker === worker else { return }
-                captureInFlight = false
-                updateScroll(update)
-                scrollEvents = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-                    let delta = event.scrollingDeltaY
-                    Task { @MainActor in
-                        guard let self, delta != 0, let panel = self.scrollPanel else { return }
-                        let mouse = NSEvent.mouseLocation
-                        let local = CGPoint(x: mouse.x - display.frame.minX, y: display.frame.maxY - mouse.y)
-                        guard panel.region.contains(local) else { return }
-                        self.pendingScroll = delta < 0 ? 1 : -1
-                    }
-                }
-                let timer = Timer(timeInterval: 0.13, repeats: true) { [weak self] _ in
-                    Task { @MainActor in self?.captureScrollFrame() }
-                }
-                scrollTimer = timer
-                RunLoop.main.add(timer, forMode: .common)
-            } catch {
-                guard self.worker === worker else { return }
-                closeScroll()
+        busy = true
+        let session = ScrollSession(display: display, region: editor.selection) { [weak self, weak editor] result in
+            guard let self, let editor, view === editor else { return }
+            scrollSession = nil
+            busy = false
+            switch result {
+            case .success(let output):
+                if let (image, action) = output { self.output(image, action) }
+                else { overlay?.makeKeyAndOrderFront(nil) }
+            case .failure(let error):
                 overlay?.makeKeyAndOrderFront(nil)
                 report(error)
             }
         }
-    }
-
-    private func captureScrollFrame() {
-        guard !captureInFlight, pendingScroll != 0,
-              let panel = scrollPanel, let source = scrollSource, let worker else { return }
-        let direction = pendingScroll
-        pendingScroll = 0
-        captureInFlight = true
-        Task {
-            do {
-                let frame = try await source.frame(in: panel.region)
-                let update = await worker.add(frame, direction: direction)
-                guard self.worker === worker else { return }
-                captureInFlight = false
-                updateScroll(update)
-            } catch {
-                guard self.worker === worker else { return }
-                captureInFlight = false
-                panel.message.stringValue = error.localizedDescription
-            }
-        }
-    }
-
-    private func updateScroll(_ update: ScrollWorker.Update) {
-        guard let panel = scrollPanel else { return }
-        switch update {
-        case .idle: break
-        case let .appended(image, height):
-            panel.message.stringValue = "\(height) px · 请沿同一方向缓慢滚动"
-            if let image { panel.thumbnail.image = NSImage(cgImage: image, size: .zero) }
-        case .limit:
-            panel.message.stringValue = "已达到长图上限，可复制或保存。"
-        case .unsupported:
-            closeScroll()
-            overlay?.makeKeyAndOrderFront(nil)
-            alert("长图选区过大或过窄", detail: "请调整选区后重试。")
-        }
-    }
-
-    private func finishScroll(_ action: EditorView.Action) {
-        guard let worker else { return }
-        closeScroll()
-        if action == .close {
-            overlay?.makeKeyAndOrderFront(nil)
-            return
-        }
-        Task {
-            guard let image = await worker.finish() else {
-                overlay?.makeKeyAndOrderFront(nil)
-                report(ScreenshotError.noImage)
-                return
-            }
-            output(image, action)
-        }
-    }
-
-    private func closeScroll() {
-        scrollTimer?.invalidate()
-        scrollTimer = nil
-        if let scrollEvents { NSEvent.removeMonitor(scrollEvents) }
-        scrollEvents = nil
-        scrollPanel?.close()
-        scrollPanel = nil
-        scrollSource = nil
-        worker = nil
-        pendingScroll = 0
-        captureInFlight = false
+        scrollSession = session
+        session.start()
     }
 
     private func output(_ image: CGImage, _ action: EditorView.Action) {
         switch action {
         case .copy, .save:
+            guard let editor = view else { return }
             busy = true
             overlay?.orderOut(nil)
-            Task {
-                guard let data = await Task.detached(priority: .userInitiated, operation: { png(image) }).value else {
+            let destination: URL?
+            if action == .save {
+                let save = NSSavePanel()
+                save.nameFieldStringValue = "截图 \(Date.now.formatted(.iso8601.year().month().day().dateSeparator(.dash).time(includingFractionalSeconds: false).timeSeparator(.omitted))).png"
+                save.allowedContentTypes = [.png]
+                save.canCreateDirectories = true
+                NSApp.activate()
+                guard save.runModal() == .OK, let url = save.url else {
                     busy = false
                     overlay?.makeKeyAndOrderFront(nil)
-                    report(ScreenshotError.exportFailed)
                     return
                 }
-                if action == .copy {
-                    let board = NSPasteboard.general
-                    board.clearContents()
-                    board.setData(data, forType: .png)
-                    settle()
-                } else {
-                    let save = NSSavePanel()
-                    save.nameFieldStringValue = "截图 \(Date.now.formatted(.iso8601.year().month().day().dateSeparator(.dash).time(includingFractionalSeconds: false).timeSeparator(.omitted))).png"
-                    save.allowedContentTypes = [.png]
-                    save.canCreateDirectories = true
-                    NSApp.activate()
-                    if save.runModal() == .OK, let url = save.url {
-                        do { try data.write(to: url, options: .atomic); settle() }
-                        catch { busy = false; overlay?.makeKeyAndOrderFront(nil); report(error) }
-                    } else {
-                        busy = false
-                        overlay?.makeKeyAndOrderFront(nil)
+                destination = url
+            } else {
+                destination = nil
+            }
+
+            exportTask = Task { [weak self, weak editor] in
+                do {
+                    let data = try await Self.export(image, destination: destination)
+                    try Task.checkCancellation()
+                    guard let self, let editor, view === editor else { return }
+                    if let data {
+                        let board = NSPasteboard.general
+                        board.clearContents()
+                        board.setData(data, forType: .png)
                     }
+                    settle()
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard let self, let editor, view === editor else { return }
+                    exportTask = nil
+                    busy = false
+                    overlay?.makeKeyAndOrderFront(nil)
+                    report(error)
                 }
             }
         case .pin:
@@ -390,6 +335,15 @@ final class CaptureApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             picker.show(relativeTo: view.selection, of: view, preferredEdge: .maxY)
         default: break
         }
+    }
+
+    @concurrent private static func export(_ image: CGImage, destination: URL?) async throws -> Data? {
+        try Task.checkCancellation()
+        if let destination {
+            try ImageOutput.savePNG(image, to: destination)
+            return nil
+        }
+        return try ImageOutput.png(image)
     }
 
     private func pin(_ image: CGImage) {
@@ -423,8 +377,9 @@ final class CaptureApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             overlay?.level = .screenSaver
             overlay?.makeKeyAndOrderFront(nil)
         }
+        if settingsWindow === window { settingsWindow = nil }
         pins.removeAll { $0 === window }
-        if !running && pins.isEmpty { NSApp.terminate(nil) }
+        exitIfIdle()
     }
 
     private func clearOverlay() {
@@ -438,7 +393,10 @@ final class CaptureApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func settle() {
         recognitionTask?.cancel()
         recognitionTask = nil
-        closeScroll()
+        exportTask?.cancel()
+        exportTask = nil
+        scrollSession?.cancel()
+        scrollSession = nil
         clearOverlay()
         let panel = auxiliary
         auxiliary = nil
@@ -446,7 +404,11 @@ final class CaptureApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         display = nil
         running = false
         busy = false
-        if pins.isEmpty { NSApp.terminate(nil) }
+        exitIfIdle()
+    }
+
+    private func exitIfIdle() {
+        if !running, pins.isEmpty, settingsWindow == nil { NSApp.terminate(nil) }
     }
 
     private func present(_ alert: NSAlert) -> NSApplication.ModalResponse {
@@ -510,16 +472,30 @@ final class CaptureApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let canvas = CGRect(origin: .zero, size: screen.frame.size)
         let editor = EditorView(frame: canvas, screenshot: image, windowRects: [])
         let region = CGRect(x: 20, y: 25, width: 240, height: 140)
-        tc_editor_select(editor.editor, region.core)
-        tc_editor_config(editor.editor, 1, 0xff4444ff, 3)
-        tc_editor_event(editor.editor, 0, CGPoint(x: 45, y: 50).core)
-        tc_editor_event(editor.editor, 2, CGPoint(x: 145, y: 90).core)
+        editor.document.select(region)
+        editor.document.configure(tool: 1, ink: 0xff4444ff, width: 3)
+        editor.document.pointer(.down, at: CGPoint(x: 45, y: 50))
+        editor.document.pointer(.up, at: CGPoint(x: 145, y: 90))
         guard let exported = editor.export(),
               exported.width == Int(240 * screen.scale), exported.height == Int(140 * screen.scale),
-              let bytes = png(exported), bytes.starts(with: [137, 80, 78, 71]) else { exit(3) }
+              let bytes = try? ImageOutput.png(exported), bytes.starts(with: [137, 80, 78, 71]) else { exit(3) }
         let lines = [ReadLine(text: "name@example.com", rect: CGRect(x: 30, y: 40, width: 80, height: 12)),
                      ReadLine(text: "普通文本", rect: CGRect(x: 30, y: 75, width: 60, height: 12))]
-        guard applyOCR(8, to: editor, lines: lines) == 1 else { exit(4) }
+        guard editor.apply(.redact, lines: lines) == 1 else { exit(4) }
+        let path = FileManager.default.temporaryDirectory.appending(path: "capture-self-test-\(UUID().uuidString).png")
+        do {
+            try ImageOutput.savePNG(exported, to: path)
+            try ImageOutput.savePNG(exported, to: path)
+            let disk = try Data(contentsOf: path)
+            try FileManager.default.removeItem(at: path)
+            guard disk.starts(with: [137, 80, 78, 71]) else { exit(8) }
+        } catch {
+            try? FileManager.default.removeItem(at: path)
+            exit(8)
+        }
+        guard case .settings? = CaptureLink(url: URL(string: "tinycast-capture://settings")!),
+              case .capture(fullDisplay: true)? = CaptureLink(url: URL(string: "tinycast-capture://capture?mode=display")!),
+              CaptureLink(url: URL(string: "https://capture")!) == nil else { exit(9) }
         print("AppKit/Rust capture editor self-test passed (\(exported.width) × \(exported.height), \(bytes.count) PNG bytes)")
         exit(0)
     }

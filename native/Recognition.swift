@@ -44,25 +44,6 @@ struct ReadLine: Sendable {
 }
 
 @MainActor
-func applyOCR(_ action: UInt32, to editor: EditorView, lines: [ReadLine]) -> Int {
-    var text = Data()
-    var offsets: [Int] = []
-    for line in lines {
-        offsets.append(text.count)
-        text.append(contentsOf: line.text.utf8)
-    }
-    let count = text.withUnsafeBytes { raw in
-        let start = raw.bindMemory(to: UInt8.self).baseAddress
-        let input = zip(lines, offsets).map { line, offset in
-            TCOcrLine(rect: line.rect.core, text: start?.advanced(by: offset), len: line.text.utf8.count, kind: line.kind)
-        }
-        return input.withUnsafeBufferPointer { tc_editor_ocr(editor.editor, action, $0.baseAddress, $0.count) }
-    }
-    editor.needsDisplay = true
-    return count
-}
-
-@MainActor
 func translationTarget(for lines: [ReadLine]) -> (String, String)? {
     let sample = lines.map(\.text).joined(separator: "\n")
     let detector = NLLanguageRecognizer()

@@ -4,9 +4,10 @@ import AppKit
 final class EditorView: NSView {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
-    let editor: OpaquePointer
-    let screenshot: CGImage
-    let windowRects: [CGRect]
+    let document: CaptureDocument
+    private var screenshot: CGImage { document.screenshot }
+    private let windowRects: [CGRect]
+    private let request: CaptureRequest
     var action: ((Action) -> Void)?
     private var tools = NSVisualEffectView()
     private var style = NSVisualEffectView()
@@ -25,13 +26,14 @@ final class EditorView: NSView {
         case copy, save, pin, share, text, translate, redact, scroll, close, nextDisplay
     }
 
-    init(frame: CGRect, screenshot: CGImage, windowRects: [CGRect]) {
-        self.screenshot = screenshot
+    init(frame: CGRect, screenshot: CGImage, windowRects: [CGRect], request: CaptureRequest = .init()) {
         self.windowRects = windowRects
-        editor = tc_editor_new(frame.width, frame.height)!
+        self.request = request
+        document = CaptureDocument(screenshot: screenshot, canvas: frame.size)
         super.init(frame: frame)
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.activeAlways, .mouseMoved,
             .mouseEnteredAndExited, .inVisibleRect], owner: self))
+        if request.selectDisplay { document.select(bounds) }
         makeToolbar()
         recognitionStatus.font = .systemFont(ofSize: 13, weight: .semibold)
         recognitionStatus.alignment = .center
@@ -54,8 +56,13 @@ final class EditorView: NSView {
     }
 
     required init?(coder: NSCoder) { nil }
-    deinit { tc_editor_free(editor) }
-    var selection: CGRect { CGRect(tc_editor_state(editor)) }
+    var selection: CGRect { document.selection }
+
+    func apply(_ edit: CaptureDocument.RecognitionEdit, lines: [ReadLine]) -> Int {
+        let count = document.apply(edit, lines: lines)
+        invalidate(selection)
+        return count
+    }
 
     private func makeToolbar() {
         let icons: [(String, String, String)] = [
@@ -149,18 +156,18 @@ final class EditorView: NSView {
     }
 
     private func configure() {
-        tc_editor_config(editor, activeTool, ink, weight)
+        document.configure(tool: activeTool, ink: ink, width: weight)
         updateToolbar()
     }
 
     private func history(_ redo: Bool) {
-        tc_editor_history(editor, redo)
+        document.history(redo: redo)
         needsDisplay = true
     }
 
     private func updateToolbar() {
         let region = selection
-        tools.isHidden = !region.selected || tc_editor_dragging(editor)
+        tools.isHidden = !region.selected || document.isDragging
         style.isHidden = tools.isHidden || activeTool == 0
         guard !tools.isHidden else { return }
         let width = min(680, bounds.width - 20)
@@ -204,9 +211,9 @@ final class EditorView: NSView {
             invalidate(previous)
             invalidate(hover)
         }
-        if let cursor { setNeedsDisplay(magnifierFrame(cursor)) }
+        if request.showsMagnifier, let cursor { setNeedsDisplay(magnifierFrame(cursor)) }
         cursor = position
-        setNeedsDisplay(magnifierFrame(position))
+        if request.showsMagnifier { setNeedsDisplay(magnifierFrame(position)) }
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -219,7 +226,7 @@ final class EditorView: NSView {
     override func mouseDown(with event: NSEvent) {
         let point = location(event)
         if event.clickCount == 2, selection.contains(point), activeTool == 0 {
-            action?(.copy)
+            completeSelection()
             return
         }
 
@@ -230,7 +237,7 @@ final class EditorView: NSView {
 
         mouseDownPoint = point
         candidate = selection.selected ? .zero : (windowRects.first { $0.contains(point) } ?? .zero)
-        tc_editor_event(editor, 0, point.core)
+        document.pointer(.down, at: point)
         updateToolbar()
         needsDisplay = true
     }
@@ -238,7 +245,7 @@ final class EditorView: NSView {
     override func mouseDragged(with event: NSEvent) {
         guard mouseDownPoint != nil else { return }
         let previous = selection
-        tc_editor_event(editor, 1, location(event).core)
+        document.pointer(.drag, at: location(event))
         invalidate(previous)
         if previous != selection { invalidate(selection) }
     }
@@ -247,15 +254,15 @@ final class EditorView: NSView {
         guard mouseDownPoint != nil else { return }
         let point = location(event)
         mouseDownPoint = nil
-        tc_editor_event(editor, 2, point.core)
-        if !selection.selected, candidate.selected { tc_editor_select(editor, candidate.core) }
+        document.pointer(.up, at: point)
+        if !selection.selected, candidate.selected { document.select(candidate) }
         updateToolbar()
         needsDisplay = true
     }
 
     override func rightMouseDown(with event: NSEvent) {
         if selection.selected {
-            tc_editor_select(editor, CGRect.zero.core)
+            document.select(.zero)
             activeTool = 0
             configure()
             needsDisplay = true
@@ -268,15 +275,15 @@ final class EditorView: NSView {
         switch event.keyCode {
         case 53: action?(.close); return
         case 36, 76:
-            if !selection.selected, hover.selected { tc_editor_select(editor, hover.core) }
-            if selection.selected { action?(.copy) }
+            if !selection.selected, hover.selected { document.select(hover) }
+            if selection.selected { completeSelection() }
             return
         case 48: action?(.nextDisplay); return
         default: break
         }
         if event.modifierFlags.contains(.command) {
             switch event.charactersIgnoringModifiers?.lowercased() {
-            case "a": tc_editor_select(editor, bounds.core); updateToolbar(); needsDisplay = true
+            case "a": document.select(bounds); updateToolbar(); needsDisplay = true
             case "c" where selection.selected: action?(.copy)
             case "c":
                 if let point = cursor, let hex = color(at: point) { copyText(hex) }
@@ -287,6 +294,14 @@ final class EditorView: NSView {
             return
         }
         super.keyDown(with: event)
+    }
+
+    private func completeSelection() {
+        switch request.completion {
+        case .copy: action?(.copy)
+        case .save: action?(.save)
+        case .pin: action?(.pin)
+        }
     }
 
     private func insertText(at point: CGPoint, emoji: Bool) {
@@ -303,8 +318,7 @@ final class EditorView: NSView {
         window?.level = .screenSaver
         window?.makeKeyAndOrderFront(nil)
         if accepted {
-            let bytes = Array(field.stringValue.utf8)
-            bytes.withUnsafeBufferPointer { tc_editor_text(editor, point.core, $0.baseAddress, $0.count) }
+            document.insert(field.stringValue, at: point)
         }
         needsDisplay = true
     }
@@ -358,7 +372,7 @@ final class EditorView: NSView {
         if region.selected {
             c.saveGState()
             c.clip(to: region)
-            renderMarks(editor, source: screenshot, canvas: bounds.size, context: c, preview: true)
+            document.render(in: c, preview: true)
             c.restoreGState()
             let blue = rgba(0x60a5faff)
             c.setStrokeColor(blue)
@@ -380,31 +394,9 @@ final class EditorView: NSView {
             drawText("\(Int(pixels.width)) × \(Int(pixels.height))",
                 in: label.insetBy(dx: 7, dy: 3), size: 11, color: rgba(0xffffffff), context: c)
         }
-        if !selection.selected, !tc_editor_dragging(editor), let cursor,
+        if request.showsMagnifier, !selection.selected, !document.isDragging, let cursor,
            magnifierFrame(cursor).intersects(dirtyRect) { magnifier(c, at: cursor) }
     }
 
-    func export() -> CGImage? {
-        let region = selection
-        guard region.selected else { return nil }
-        let pixels = pixelRect(region, canvas: bounds.size, image: screenshot)
-        guard let crop = screenshot.cropping(to: pixels) else { return nil }
-        guard tc_editor_has_marks(editor) else { return crop }
-        guard let context = bitmap(crop.width, crop.height) else { return nil }
-        let sx = CGFloat(screenshot.width) / bounds.width
-        let sy = CGFloat(screenshot.height) / bounds.height
-        context.translateBy(x: -pixels.minX, y: CGFloat(crop.height) + pixels.minY)
-        context.scaleBy(x: sx, y: -sy)
-        let aligned = CGRect(x: pixels.minX / sx, y: pixels.minY / sy,
-                             width: pixels.width / sx, height: pixels.height / sy)
-        drawImage(crop, in: aligned, into: context)
-        renderMarks(editor, source: screenshot, canvas: bounds.size, context: context, preview: false)
-        return context.makeImage()
-    }
-}
-
-func copyText(_ text: String) {
-    let board = NSPasteboard.general
-    board.clearContents()
-    board.setString(text, forType: .string)
+    func export() -> CGImage? { document.export() }
 }

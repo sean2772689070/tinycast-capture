@@ -17,15 +17,17 @@ pub struct Stitch {
 impl Stitch {
     pub fn new(width: usize, frame_height: usize) -> Option<Self> {
         let size = width.checked_mul(4)?.checked_mul(frame_height)?;
-        (width >= 16 && frame_height >= 32 && size <= MAX_BYTES / 2).then(|| Self {
-            width,
-            frame_height,
-            pixels: Vec::new(),
-            previous: Vec::with_capacity(frame_height),
-            scratch: Vec::with_capacity(frame_height),
-            direction: 0,
-            reversed: false,
-        })
+        (width >= 16 && (32..=MAX_HEIGHT).contains(&frame_height) && size <= MAX_BYTES / 2).then(
+            || Self {
+                width,
+                frame_height,
+                pixels: Vec::new(),
+                previous: Vec::with_capacity(frame_height),
+                scratch: Vec::with_capacity(frame_height),
+                direction: 0,
+                reversed: false,
+            },
+        )
     }
 
     pub fn height(&self) -> usize {
@@ -33,15 +35,15 @@ impl Stitch {
     }
 
     /// Positive deltas add rows. Zero means no match, -1 means the output limit was reached.
-    pub fn push(&mut self, frame: &[u8], expected_direction: i32) -> i32 {
+    pub fn push(&mut self, frame: &[u8], row_bytes: usize, expected_direction: i32) -> i32 {
         let stride = self.width * 4;
-        if frame.len() != stride * self.frame_height {
+        if row_bytes < stride || row_bytes.checked_mul(self.frame_height) != Some(frame.len()) {
             return 0;
         }
 
         if self.pixels.is_empty() {
-            self.pixels.extend_from_slice(frame);
-            fingerprint(frame, stride, &mut self.previous);
+            append_rows(&mut self.pixels, frame, row_bytes, stride);
+            fingerprint(frame, row_bytes, self.width, &mut self.previous);
             return i32::try_from(self.frame_height).unwrap_or(0);
         }
 
@@ -49,7 +51,7 @@ impl Stitch {
         if self.direction != 0 && expected_direction != 0 && self.direction != expected_direction {
             return 0;
         }
-        fingerprint(frame, stride, &mut self.scratch);
+        fingerprint(frame, row_bytes, self.width, &mut self.scratch);
         let prefer = if self.direction != 0 {
             self.direction
         } else {
@@ -76,15 +78,15 @@ impl Stitch {
         }
 
         if shift > 0 {
-            self.pixels
-                .extend_from_slice(&frame[frame.len() - additional..]);
+            let offset = (self.frame_height - count) * row_bytes;
+            append_rows(&mut self.pixels, &frame[offset..], row_bytes, stride);
         } else {
             if !self.reversed {
                 reverse_rows(&mut self.pixels, stride);
                 self.reversed = true;
             }
-            for row in frame[..additional].chunks_exact(stride).rev() {
-                self.pixels.extend_from_slice(row);
+            for row in frame[..count * row_bytes].chunks_exact(row_bytes).rev() {
+                self.pixels.extend_from_slice(&row[..stride]);
             }
         }
         self.direction = shift.signum();
@@ -107,11 +109,24 @@ impl Stitch {
     }
 }
 
-fn fingerprint(frame: &[u8], stride: usize, rows: &mut Vec<Row>) {
+fn append_rows(output: &mut Vec<u8>, source: &[u8], row_bytes: usize, stride: usize) {
+    if row_bytes == stride {
+        output.extend_from_slice(source);
+    } else {
+        output.reserve(source.len() / row_bytes * stride);
+        for row in source.chunks_exact(row_bytes) {
+            output.extend_from_slice(&row[..stride]);
+        }
+    }
+}
+
+fn fingerprint(frame: &[u8], row_bytes: usize, width: usize, rows: &mut Vec<Row>) {
+    let offsets: [usize; WIDTH_SAMPLES] =
+        std::array::from_fn(|i| (i + 1) * width / (WIDTH_SAMPLES + 1) * 4);
     rows.clear();
-    rows.extend(frame.chunks_exact(stride).map(|row| {
+    rows.extend(frame.chunks_exact(row_bytes).map(|row| {
         std::array::from_fn(|i| {
-            let px = (i + 1) * (stride / 4) / (WIDTH_SAMPLES + 1) * 4;
+            let px = offsets[i];
             ((u16::from(row[px]) * 2 + u16::from(row[px + 1]) * 5 + u16::from(row[px + 2])) / 8)
                 as u8
         })
@@ -197,24 +212,43 @@ mod tests {
         let c = test_frame(57, 100);
         let expected = test_frame(0, 157);
         let mut down = Stitch::new(48, 100).unwrap();
-        assert_eq!(down.push(&a, 1), 100);
-        assert_eq!(down.push(&a, 1), 0);
-        assert_eq!(down.push(&b, 1), 26);
-        assert_eq!(down.push(&c, 1), 31);
+        assert_eq!(down.push(&a, 48 * 4, 1), 100);
+        assert_eq!(down.push(&a, 48 * 4, 1), 0);
+        assert_eq!(down.push(&b, 48 * 4, 1), 26);
+        assert_eq!(down.push(&c, 48 * 4, 1), 31);
         assert_eq!(down.into_pixels(), expected);
 
         let mut up = Stitch::new(48, 100).unwrap();
-        assert_eq!(up.push(&c, -1), 100);
-        assert_eq!(up.push(&b, -1), 31);
-        assert_eq!(up.push(&a, -1), 26);
+        assert_eq!(up.push(&c, 48 * 4, -1), 100);
+        assert_eq!(up.push(&b, 48 * 4, -1), 31);
+        assert_eq!(up.push(&a, 48 * 4, -1), 26);
         assert_eq!(up.into_pixels(), expected);
+    }
+
+    #[test]
+    fn reads_padded_capture_buffers_without_leaking_padding_into_output() {
+        let stride = 48 * 4;
+        let padded_stride = stride + 64;
+        let pad = |input: Vec<u8>| -> Vec<u8> {
+            input
+                .chunks_exact(stride)
+                .flat_map(|row| row.iter().copied().chain(std::iter::repeat_n(255, 64)))
+                .collect()
+        };
+        let mut stitch = Stitch::new(48, 100).unwrap();
+        let first = pad(test_frame(23, 100));
+        let second = pad(test_frame(0, 100));
+        assert_eq!(stitch.push(&first, stride - 1, -1), 0);
+        assert_eq!(stitch.push(&first, padded_stride, -1), 100);
+        assert_eq!(stitch.push(&second, padded_stride, -1), 23);
+        assert_eq!(stitch.into_pixels(), test_frame(0, 123));
     }
 
     #[test]
     fn refuses_ambiguous_blank_frames() {
         let mut stitch = Stitch::new(48, 100).unwrap();
-        assert_eq!(stitch.push(&vec![40; 48 * 100 * 4], 1), 100);
-        assert_eq!(stitch.push(&vec![41; 48 * 100 * 4], 1), 0);
+        assert_eq!(stitch.push(&vec![40; 48 * 100 * 4], 48 * 4, 1), 100);
+        assert_eq!(stitch.push(&vec![41; 48 * 100 * 4], 48 * 4, 1), 0);
         assert_eq!(stitch.height(), 100);
     }
 }

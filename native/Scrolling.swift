@@ -1,48 +1,49 @@
 import AppKit
+import CoreVideo
 
-/// The handle and frame buffer are only touched on the stitching queue.
-final class ScrollWorker: @unchecked Sendable {
+// A ScreenCaptureKit frame is immutable here and is read only while the pixel buffer is locked.
+struct ScrollFrame: @unchecked Sendable {
+    let pixels: CVPixelBuffer
+}
+
+actor ScrollWorker {
     enum Update: Sendable {
         case idle, appended(CGImage?, Int), limit, unsupported
     }
 
-    private let queue = DispatchQueue(label: "local.tinycast.capture.stitch", qos: .userInitiated)
     private var stitch: OpaquePointer?
-    private var scratch: [UInt8] = []
     private var width = 0
-    private var lastPreview = ContinuousClock.now
+    private var height = 0
+    private var lastPreview: ContinuousClock.Instant?
 
-    deinit {
+    isolated deinit {
         if let stitch { tc_stitch_free(stitch) }
     }
 
-    func add(_ image: CGImage, direction: Int32) async -> Update {
-        await withCheckedContinuation { done in
-            queue.async {
-                autoreleasepool { done.resume(returning: self.process(image, direction: direction)) }
-            }
-        }
-    }
-
-    private func process(_ image: CGImage, direction: Int32) -> Update {
+    func add(_ frame: ScrollFrame, direction: Int32) -> Update {
+        let pixels = frame.pixels
+        let frameWidth = CVPixelBufferGetWidth(pixels)
+        let frameHeight = CVPixelBufferGetHeight(pixels)
         if stitch == nil {
-            width = image.width
-            stitch = tc_stitch_new(width, image.height)
-            guard stitch != nil else { return .unsupported }
-            scratch = [UInt8](repeating: 0, count: width * image.height * 4)
+            width = frameWidth
+            height = frameHeight
+            stitch = tc_stitch_new(width, height)
         }
-        guard let stitch, width == image.width, scratch.count == width * image.height * 4 else {
-            return .unsupported
+        guard let stitch, width == frameWidth, height == frameHeight,
+              CVPixelBufferLockBaseAddress(pixels, .readOnly) == kCVReturnSuccess else { return .unsupported }
+
+        let result: Int32
+        if let base = CVPixelBufferGetBaseAddress(pixels)?.assumingMemoryBound(to: UInt8.self) {
+            let stride = CVPixelBufferGetBytesPerRow(pixels)
+            result = tc_stitch_push(stitch, base, stride * height, stride, direction)
+        } else {
+            result = 0
         }
-        let result = scratch.withUnsafeMutableBytes { raw -> Int32 in
-            guard let context = bitmap(width, image.height, data: raw.baseAddress) else { return 0 }
-            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: image.height))
-            return tc_stitch_push(stitch, raw.bindMemory(to: UInt8.self).baseAddress, raw.count, direction)
-        }
+        CVPixelBufferUnlockBaseAddress(pixels, .readOnly)
         if result < 0 { return .limit }
         if result == 0 { return .idle }
 
-        let preview = ScrollPreview(width: width, enabled: lastPreview.duration(to: .now) >= .milliseconds(230))
+        let preview = ScrollPreview(width: width, enabled: lastPreview.map { $0.duration(to: .now) >= .milliseconds(230) } ?? true)
         tc_stitch_preview(stitch, Unmanaged.passUnretained(preview).toOpaque(), { ptr, data, _, height, reversed in
             Unmanaged<ScrollPreview>.fromOpaque(ptr!).takeUnretainedValue().render(data!, height, reversed)
         })
@@ -50,35 +51,24 @@ final class ScrollWorker: @unchecked Sendable {
         return .appended(preview.image, preview.height)
     }
 
-    func finish() async -> CGImage? {
-        await withCheckedContinuation { done in
-            queue.async {
-                guard let stitch = self.stitch else { done.resume(returning: nil); return }
-                self.stitch = nil
-                self.scratch = []
-                var length = 0, capacity = 0
-                guard let ptr = tc_stitch_finish(stitch, &length, &capacity) else {
-                    done.resume(returning: nil)
-                    return
-                }
-                guard length > 0, let info = UnsafeMutableRawPointer(bitPattern: capacity),
-                      let provider = CGDataProvider(dataInfo: info, data: UnsafeRawPointer(ptr),
-                                                   size: length, releaseData: { info, pixels, size in
-                    tc_pixels_free(UnsafeMutableRawPointer(mutating: pixels).assumingMemoryBound(to: UInt8.self),
-                                   size, Int(bitPattern: info))
-                }) else {
-                    tc_pixels_free(ptr, length, capacity)
-                    done.resume(returning: nil)
-                    return
-                }
-                let image =
-                    CGImage(width: self.width, height: length / (self.width * 4),
-                        bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: self.width * 4,
-                        space: rgbSpace, bitmapInfo: CGBitmapInfo(rawValue: bgra), provider: provider,
-                        decode: nil, shouldInterpolate: true, intent: .defaultIntent)
-                done.resume(returning: image)
-            }
+    func finish() -> CGImage? {
+        guard let stitch else { return nil }
+        self.stitch = nil
+        var length = 0
+        var capacity = 0
+        guard let pixels = tc_stitch_finish(stitch, &length, &capacity) else { return nil }
+        guard length > 0, let info = UnsafeMutableRawPointer(bitPattern: capacity),
+              let provider = CGDataProvider(dataInfo: info, data: UnsafeRawPointer(pixels),
+                                           size: length, releaseData: { info, data, size in
+            tc_pixels_free(UnsafeMutableRawPointer(mutating: data).assumingMemoryBound(to: UInt8.self),
+                           size, Int(bitPattern: info))
+        }) else {
+            tc_pixels_free(pixels, length, capacity)
+            return nil
         }
+        return CGImage(width: width, height: length / (width * 4), bitsPerComponent: 8,
+            bitsPerPixel: 32, bytesPerRow: width * 4, space: rgbSpace, bitmapInfo: CGBitmapInfo(rawValue: bgra),
+            provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 }
 

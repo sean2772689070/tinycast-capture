@@ -1,5 +1,5 @@
 import AppKit
-import ScreenCaptureKit
+@preconcurrency import ScreenCaptureKit
 
 struct Display {
     let id: CGDirectDisplayID
@@ -33,13 +33,14 @@ struct Display {
 }
 
 enum ScreenshotError: LocalizedError {
-    case noDisplay, noImage, noText, exportFailed
+    case noDisplay, noImage, noText, exportFailed, unsupportedScrollRegion
     var errorDescription: String? {
         switch self {
         case .noDisplay: "无法读取当前显示器。"
         case .noImage: "没有获得截图。请确认已允许屏幕录制。"
         case .noText: "这张截图里没有识别到文字。"
         case .exportFailed: "无法导出图片。"
+        case .unsupportedScrollRegion: "长图选区过大或过窄，请调整后重试。"
         }
     }
 }
@@ -59,16 +60,30 @@ final class ScreenSource {
         filter = SCContentFilter(display: screen, excludingApplications: ownApp, exceptingWindows: [])
     }
 
-    func frame(in region: CGRect? = nil) async throws -> CGImage {
+    static func snapshot(display: Display) async throws -> CGImage {
+        let config = SCScreenshotConfiguration()
+        config.showsCursor = false
+        config.width = Int((display.quartz.width * display.scale).rounded())
+        config.height = Int((display.quartz.height * display.scale).rounded())
+        config.dynamicRange = .sdr
+        let result = try await SCScreenshotManager.captureScreenshot(rect: display.quartz, configuration: config)
+        guard let image = result.sdrImage else { throw ScreenshotError.noImage }
+        return image
+    }
+
+    func frame(in region: CGRect) async throws -> ScrollFrame {
         let config = SCStreamConfiguration()
         config.showsCursor = false
         config.captureResolution = .best
         config.colorSpaceName = CGColorSpace.sRGB
         config.pixelFormat = kCVPixelFormatType_32BGRA
-        let rect = region ?? CGRect(origin: .zero, size: display.frame.size)
-        config.width = Int((rect.width * display.scale).rounded())
-        config.height = Int((rect.height * display.scale).rounded())
-        if region != nil { config.sourceRect = rect }
-        return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+        config.width = Int((region.width * display.scale).rounded())
+        config.height = Int((region.height * display.scale).rounded())
+        config.sourceRect = region
+        let sample = try await SCScreenshotManager.captureSampleBuffer(contentFilter: filter, configuration: config)
+        guard let pixels = CMSampleBufferGetImageBuffer(sample),
+              CVPixelBufferGetPixelFormatType(pixels) == kCVPixelFormatType_32BGRA
+        else { throw ScreenshotError.noImage }
+        return ScrollFrame(pixels: pixels)
     }
 }

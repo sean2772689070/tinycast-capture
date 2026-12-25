@@ -1,75 +1,58 @@
 # TinyCast Capture
 
-为 Tinycast 提供的 macOS 原生截图命令，包含标注、滚动长截图、置顶和百度 Unlimited-OCR。本项目在 Apple Silicon、macOS 27.3 和 Tinycast 0.23.0 上验证。导入后可以在 Tinycast 搜索「截图」，也可以为它设置快捷键。
+面向 **Tinycast 正式版**的 macOS 截图工具。支持框选、窗口捕捉、标注、滚动长图、截图置顶和本地百度 Unlimited-OCR。适用于 Apple Silicon 和 macOS 26 或以上版本。
 
-## 使用
+## 安装和导入
 
-- 拖拽框选，或点击高亮窗口。用选区工具移动和缩放，按 Tab 切换显示器，⌘A 选中当前显示器。
-- 选区工具栏提供标注、提取文字、翻译、滚动长截图、置顶、共享和导出。
-- 按 ↩、双击选区或单击完成按钮复制图片。⌘S 保存 PNG，⌘Z 撤销，⇧⌘Z 重做，Esc 退出。
-- 未框选时，放大镜显示鼠标像素坐标和色值，按 ⌘C 复制色值。
-- 长截图开启后，在原窗口里沿同一方向缓慢滚动。右侧预览持续更新，复制或保存拼接结果。
-- 首次取屏需在 macOS「隐私与安全性 → 录屏与系统录音」允许 TinyCast Capture。原位翻译使用系统翻译，可能首次要求下载语言包。原位翻译与文字打码需要 OCR 返回位置框。自动打码结果需要人工核对。
-
-## 微信截图功能核对
-
-对标范围为 macOS 微信 4.2.1 的截图流程。功能清单参考电脑版微信的更新说明和「微信派」的公开教程。
-
-| 功能 | 微信 | TinyCast Capture 0.1.0 |
-| --- | --- | --- |
-| 选区与辅助工具 | 快捷键启动，拖选、尺寸提示、放大取色 | 区域、窗口、当前屏幕，Retina 尺寸和色值，可配置全局快捷键 |
-| 标注 | 矩形、椭圆、箭头、画笔、马赛克、文字、表情，以及撤销等编辑操作 | 上述工具，颜色和线宽，撤销及重做。表情使用系统表情 |
-| 一键打码 | 自动识别头像、名字、电话号码等，以及手动遮盖 | 手动马赛克，自动遮盖号码、邮箱、带标签的个人信息、人脸和符合聊天布局的候选头像及昵称。复杂头像和昵称仍需人工确认 |
-| 图片文字 | 提取、复制、原位翻译 | 百度 Unlimited-OCR 提取文字和位置，系统翻译生成译文，译文可叠加回原位 |
-| 长图 | 滚动并拼接为长图 | 手动滚动、实时高度与缩略预览、导出 PNG |
-| 完成与输出 | 复制、保存、置顶、微信内分享及直接发送 | 复制、保存、置顶、macOS 共享菜单。微信会话发送可在微信粘贴完成 |
-| 微信窗口和账户 | 可通过聊天入口触发并在截屏时隐藏微信，使用收藏表情及联系人 | 独立截图流程，可截取其他应用，由 TinyCast 触发 |
-
-来源为 [微信 Mac 版版本历史](https://apps.apple.com/cn/app/%E5%BE%AE%E4%BF%A1/id836500024?mt=12)、[微信派截图教程转载](https://www.ql1d.com/general/27857563.html)和[截图快捷键与编辑工具资料](https://www.shujuwa.net/weixin/wechat-screenshot-shortcut-keys)。
-
-## 现成方案
-
-| 候选 | 查询结果 |
-| --- | --- |
-| wxShot | 最接近微信流程的独立 macOS 应用，包含标注、长图、提取和翻译。其公开发行物是独立应用。 [wxShot 项目](https://github.com/ntfstool/wxShot) |
-| Screenshot | Raycast 扩展，通过 macOS 系统工具截取。公开的命令覆盖区域、窗口和系统标注入口。 [Screenshot 扩展](https://www.raycast.com/Aayush9029/screenshot) |
-| CleanShot X 扩展 | 提供截图、长图、OCR 与置顶入口，依赖另装 CleanShot X。 [CleanShot X 扩展](https://www.raycast.com/Aayush9029/cleanshotx) |
-| Shotori | Rust 截图应用，覆盖标注、OCR、置顶和长图，macOS 发行为测试构建。 [Shotori 项目](https://github.com/shotori-screenshot/shotori) |
-
-此次检索未找到同时满足微信截图工作流、TinyCast 本地导入和独立 Rust 实现的成熟插件。本机接入使用 [TinyCast 自定义命令](https://tinycast.dev/docs/launcher/commands/)。
-
-## 构建和导入
-
-需要 Apple Silicon、macOS 26 或更高版本、Xcode 命令行工具、Rust 1.93 或更高版本，以及用于安装 OCR 的 `uv`。
+需要 Xcode 27、Rust 1.93 或更新版本。OCR 安装需要 `uv`。
 
 ```bash
-cargo test
-cargo clippy --all-targets -- -D warnings
 ./packaging/build.sh
 ./packaging/install.sh
 ./ocr/install.sh
 ```
 
-构建产物在 `dist/TinyCast Capture.app`。安装脚本把应用放到 `~/Applications`，把命令脚本放到 `~/Library/Application Support/TinyCast Capture/Commands`。新机器可以在 TinyCast 的「设置 → 命令」启用自定义命令并选择「导入 Raycast 脚本」，导入该目录，再按需要为「截图」设置快捷键，例如 ⌥E。导入后可在命令编辑器中选择取景框图标。截图应用的 macOS 图标随构建产物安装。
+应用安装到 `/Applications/TinyCast Capture.app`。首次截图时，在 macOS「系统设置 → 隐私与安全性 → 录屏与系统录音」允许 **TinyCast Capture**。使用本地或 Developer ID 签名时，可以在构建前设置 `CAPTURE_SIGNING_IDENTITY`。临时签名的构建更新后，macOS 可能要求重新授权。
+
+1. 打开 Tinycast 正式版的「设置 → 命令」，启用「自定义命令」。
+2. 选择「导入 Raycast 脚本」，选取安装器输出的 `~/Library/Application Support/TinyCast Capture/Commands`。该目录中的脚本会注册「截图」和「截图设置」。
+3. 给「截图」设置全局快捷键，例如 **⌥E**。在 Tinycast 中运行「截图设置」可以调整默认显示器、回车或双击后的动作、取色放大镜。
+
+已安装 0.1 的用户可保留现有「截图」命令和快捷键。0.2 安装器保留命令脚本的路径，把应用迁到 `/Applications`，旧的用户目录版本会移动到应用支持目录里的迁移备份。构建目录也包含可选的 [导入脚本源文件](packaging/Commands)。
+
+Tinycast 正式版 0.23.0 支持导入自定义脚本命令。本项目采用该入口和原生设置窗口。原生 `.tcext` 的本地装载属于 Tinycast Dev 的开发者模式。 [Tinycast 命令文档](https://tinycast.dev/docs/launcher/commands/) · [Tinycast 0.23.0 发布说明](https://github.com/abue-ammar/tinycast/releases/tag/v0.23.0) · [开发者扩展说明](https://github.com/abue-ammar/tinycast/blob/v0.23.0/docs/development.md#developer-mode-for-extensions)
+
+## 使用
+
+- 拖拽框选或点击高亮窗口，按 Tab 切换显示器，按 ⌘A 选中当前显示器。
+- 选区工具栏支持矩形、椭圆、箭头、画笔、马赛克、文字和系统表情。⌘Z 撤销，⇧⌘Z 重做。
+- 默认按回车或双击选区复制。⌘C 复制图片，⌘S 存储 PNG，Esc 退出。
+- 未框选时，放大镜显示鼠标像素坐标和色值，⌘C 复制色值。也可在截图设置关闭放大镜。
+- 长截图开启后，在原窗口里沿同一方向缓慢滚动。预览会更新拼接高度，结果可以复制或存储。
+- OCR、原位翻译和自动打码需要安装模型。系统翻译可能另需下载语言包。自动打码支持号码、邮箱、带标签的个人信息及候选人脸、头像和昵称，请核对结果后再分享。
+
+功能对标资料包括 [微信 Mac 版更新记录](https://apps.apple.com/cn/app/%E5%BE%AE%E4%BF%A1/id836500024?mt=12)和[微信截图操作教程](https://www.ql1d.com/general/27857563.html)。微信收藏表情和聊天内直接发送依赖微信账户，截图可通过系统共享或剪贴板发送。
+
+## 实现和资源使用
+
+- `crates/capture-core` 包含安全 Rust 的编辑状态、撤销和重做、打码规则和长图拼接。 `crates/capture-ffi` 管理 Swift 与 Rust 的数据借用和释放。
+- `native` 使用 Swift 6 严格并发检查。截图文档拥有编辑状态和冻结画面，长图会话拥有滚动监听、抓帧任务和拼接 actor。Swift 端直接借用 ScreenCaptureKit 的 BGRA 像素缓冲区，Rust 只复制长图新增的行，保留最多 96 MiB 或 24,000 px。PNG 存储由 ImageIO 写入临时文件后原子替换目标。
+- `ocr` 固定 [百度 Unlimited-OCR](https://github.com/baidu/Unlimited-OCR) 的 [MLX 4-bit 权重](https://huggingface.co/mlx-community/Unlimited-OCR-4bit)及 Python 依赖，并验证权重 SHA-256。权重约 2.45 GB。独立进程通过本地管道接收图片，只在 OCR 请求时运行，处理结束或取消后退出。截图和所有置顶窗口关闭后，截图应用也会退出。
+- 图标同时提供现代 Asset Catalog 和 ICNS，应用使用系统级安装路径。系统权限清单与 Finder 都能解析应用图标。
+
+取屏及内存取舍参考 [Apple ScreenCaptureKit 单帧截图](https://developer.apple.com/documentation/screencapturekit/scscreenshotmanager)和 [SCStream 帧队列说明](https://developer.apple.com/documentation/screencapturekit/scstreamconfiguration/queuedepth)。Rust 编辑与平台捕获的边界参考 [Shotori](https://github.com/shotori-screenshot/shotori)，原生编辑和滚动捕获交互参考 [Stillframe](https://github.com/kartikjain-dev/stillframe)。
+
+## 验证
 
 ```bash
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+python3 -m unittest discover -s ocr -v
+./packaging/build.sh
 "dist/TinyCast Capture.app/Contents/MacOS/TinyCastCapture" --self-test
 "dist/TinyCast Capture.app/Contents/MacOS/TinyCastCapture" --translation-self-test
-```
-
-## 本地 OCR
-
-文字提取、原位翻译的文字识别和自动打码的文字识别都调用百度 Unlimited-OCR。使用 [Baidu 原始模型](https://github.com/baidu/Unlimited-OCR)的 [MLX 4-bit 转换版](https://huggingface.co/mlx-community/Unlimited-OCR-4bit)，模型权重约 2.45 GB，独立安装到用户的应用支持目录。安装脚本固定 MLX 依赖与模型修订版本，并校验权重的 SHA-256。OCR 进程只在识别时启动，通过标准输入接收截图，在离线环境中推理，完成后退出。Vision 用于检测打码候选头像和人脸。
-
-在本机安装模型后，可以用一张本地测试图片验证整个识别路径。
-
-```bash
-python3 -m unittest discover -s ocr -v
 "dist/TinyCast Capture.app/Contents/MacOS/TinyCastCapture" --ocr-self-test /绝对路径/测试图.png
 ```
 
-## 实现与许可证
-
-编辑状态、撤销历史、自动遮盖规则和长截图拼接使用 Rust。Swift 接入原生窗口、ScreenCaptureKit、系统翻译和图片导出。普通截图保留系统图像及矢量笔迹，长图的像素输出上限为 96 MiB 或 24,000 px，先到者为准。关闭截图和所有置顶窗口后，截图进程退出。
-
-项目采用 [GPL-3.0-only](LICENSE)。Baidu 模型及其 MLX 转换权重采用各自发布页注明的 MIT 许可证，权重由安装脚本单独获取。
+项目采用 [GPL-3.0-only](LICENSE)。百度模型和其 MLX 转换权重按上游发布页所列的 MIT 许可使用，由安装脚本单独下载。
